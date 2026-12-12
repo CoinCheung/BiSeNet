@@ -121,11 +121,15 @@ class RepConvBNReLU(nn.Module):
             w = bn.weight * deno
             b = bn.bias - bn.weight * bn.running_mean * deno
 
-            dead = bn.running_var < 1e-8
-            if bool(dead.any()):
-                w = torch.where(dead, torch.zeros_like(w), w)
-                dense.weight[:, dead] = 0
-                proj.weight[:, dead] = 0
+            # Approximate low-variance inputs by their running mean to limit int8 weight scales.
+            low_var = bn.running_var < 1e-8
+            if bool(low_var.any()):
+                # Fold the constant 1x1 contribution before removing its input weights.
+                proj.bias += proj.weight[:, low_var, 0, 0] @ bn.running_mean[low_var]
+                proj.weight[:, low_var] = 0
+                w = torch.where(low_var, torch.zeros_like(w), w)
+                b = torch.where(low_var, bn.bias, b)
+                # Keep the spatial kernel: zero padding makes nonzero constants position-dependent.
 
             proj.weight += torch.diag(w)[:, :, None, None]
             proj.bias += b
